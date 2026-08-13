@@ -15,6 +15,10 @@ import { useTheme } from 'src/constants/theme';
 import { useAuth } from 'src/features/auth/authprovider';
 import { supabase } from 'src/lib/supabase';
 import { authService } from 'src/features/auth/authservice';
+import * as ImageManipulator from 'expo-image-manipulator';
+import * as FileSystem from "expo-file-system/legacy";
+import { decode } from "base64-arraybuffer";
+
 
 // ── Liste des pays (identique au register) ───────────────────────────────────
 const COUNTRIES = [
@@ -167,14 +171,14 @@ export default function EditProfile() {
   const [firstName,  setFirstName]  = useState(user?.prenom    ?? '');
   const [lastName,   setLastName]   = useState(user?.nom       ?? '');
   const [phone,      setPhone]      = useState('');
-  const [avatarUri,  setAvatarUri]  = useState<string | null>(user?.avatarUrl ?? null);
+  const [avatarUri,  setAvatarUri]  = useState<string | null>(user?.avatar_url ?? null);
   const [avatarDirty, setAvatarDirty] = useState(false);
 
   // ── Extraction du pays depuis le téléphone existant ──────────────────────────
-  const getCountryFromPhone = (fullPhone: string | null | undefined) => {
-    if (!fullPhone) return COUNTRIES[0];
+  const getCountryFromPhone = (telephone: string | null | undefined) => {
+    if (!telephone) return COUNTRIES[0];
     for (const country of COUNTRIES) {
-      if (fullPhone.startsWith(`+${country.calling}`)) {
+      if (telephone.startsWith(`+${country.calling}`)) {
         return country;
       }
     }
@@ -256,27 +260,51 @@ export default function EditProfile() {
   };
 
   // ── Upload avatar avec timestamp ────────────────────────────────────────────
-  const uploadAvatar = async (uri: string): Promise<string | null> => {
-    try {
-      const response  = await fetch(uri);
-      const blob      = await response.blob();
-      const ext       = uri.split('.').pop()?.split('?')[0] ?? 'jpg';
-      const fileName  = `${user!.id}/avatar.${ext}`;
+// Dans app/(app)/profile/edit.tsx
 
-      const { error } = await supabase.storage
-        .from('avatars')
-        .upload(fileName, blob, { upsert: true, contentType: `image/${ext}` });
+const uploadAvatar = async (localUri: string): Promise<string | null> => {
+  try {
+    if (!user?.id) return null;
 
-      if (error) throw error;
+    const extension = localUri.split(".").pop() ?? "jpg";
 
-      const { data } = supabase.storage.from('avatars').getPublicUrl(fileName);
-      return `${data.publicUrl}?t=${Date.now()}`;
-    } catch (e: any) {
-      console.error('[Avatar] Upload échoué :', e.message);
-      return null;
-    }
-  };
+    const filePath = `${user.id}/${Date.now()}.${extension}`;
 
+    // Lire le fichier en Base64
+    const base64 = await FileSystem.readAsStringAsync(localUri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+
+    // Conversion Base64 -> ArrayBuffer
+    const arrayBuffer = decode(base64);
+
+    const { error } = await supabase.storage
+      .from("avatars")
+      .upload(filePath, arrayBuffer, {
+        contentType: `image/${extension}`,
+        upsert: true,
+      });
+
+    if (error) throw error;
+
+    const {
+      data: { publicUrl },
+    } = supabase.storage
+      .from("avatars")
+      .getPublicUrl(filePath);
+
+    return publicUrl;
+  } catch (e: any) {
+    console.error("[Avatar Upload]", e);
+
+    Alert.alert(
+      "Erreur Upload",
+      "Impossible de mettre à jour la photo."
+    );
+
+    return null;
+  }
+};
   // ── Validation mot de passe ───────────────────────────────────────────────────
   const validatePassword = (): boolean => {
     if (!passSection || !newPass) return true;
@@ -285,47 +313,42 @@ export default function EditProfile() {
     return true;
   };
 
-  // ── Sauvegarde ────────────────────────────────────────────────────────────────
+
+  // ── Sauvegarde ─────────────────────────────────────────────────────────────
   const handleSave = async () => {
-    if (!firstName.trim() || !lastName.trim())
-      return Alert.alert('Champs requis', 'Prénom et nom sont obligatoires.');
-    if (!validatePassword()) return;
+    if (!user) return;
 
+    let newAvatarUrl: string | null = null;
     setLoading(true);
-    try {
-      let newAvatarUrl = user?.avatarUrl ?? null;
 
+    try {
+      // Upload avatar si modifié
       if (avatarDirty && avatarUri) {
-        const uploaded = await uploadAvatar(avatarUri);
-        if (uploaded) {
-          newAvatarUrl = uploaded;
-          setAvatarUri(uploaded);
-          setAvatarDirty(false);
-        }
+        newAvatarUrl = await uploadAvatar(avatarUri);
       }
 
-      const { error: profileError } = await supabase
+      // Construction du numéro complet avec indicatif
+      const fullPhone = phone ? `+${selectedCountry.calling}${phone}` : null;
+
+      const { error } = await supabase
         .from('profiles')
         .update({
-          prenom:     firstName.trim(),
-          nom:        lastName.trim(),
-          telephone:  phone ? `+${selectedCountry.calling}${phone.trim()}` : null,
-          avatar_url: newAvatarUrl,
+          prenom: firstName.trim(),
+          nom: lastName.trim(),
+          telephone: fullPhone,                    // ← Correction ici
+          avatar_url: newAvatarUrl || user.avatar_url,
+          updated_at: new Date().toISOString(),
         })
-        .eq('id', user!.id);
+        .eq('id', user.id);
 
-      if (profileError) throw profileError;
-
-      if (passSection && newPass) {
-        await authService.updatePassword(newPass);
-      }
+      if (error) throw error;
 
       await refreshUser();
+      Alert.alert('Succès ✓', 'Ton profil a été mis à jour avec succès !');
+      router.push('/(app)/profile');
 
-      Alert.alert('Succès ✓', 'Ton profil a été mis à jour !');
-      router.back();
-    } catch (e: any) {
-      Alert.alert('Erreur', e.message ?? 'Une erreur est survenue.');
+    } catch (error: any) {
+      Alert.alert('Erreur', error.message || 'Une erreur est survenue');
     } finally {
       setLoading(false);
     }

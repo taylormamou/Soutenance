@@ -4,7 +4,7 @@ import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   Alert, Animated, SafeAreaView, Linking,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useRouter, router } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Ionicons } from '@expo/vector-icons';
 import { useFonts, Sora_300Light, Sora_400Regular, Sora_600SemiBold, Sora_800ExtraBold } from '@expo-google-fonts/sora';
@@ -20,8 +20,8 @@ const FAQ = [
 
 const CONTACT_OPTIONS = [
   { icon: 'mail-outline'     as const, label: 'Email',        value: 'support@miroir.ia',              color: '#6366F1', action: () => Linking.openURL('mailto:support@miroir.ia') },
-  { icon: 'chatbubble-outline' as const, label: 'Chat IA',    value: 'Assistant intégré',              color: '#0EA5E9', action: () => {} },
-  { icon: 'logo-whatsapp'    as const, label: 'WhatsApp',     value: '+237 6 99 00 00 00',             color: '#25D366', action: () => Linking.openURL('https://wa.me/237699000000') },
+  { icon: 'chatbubble-outline' as const, label: 'Chat IA',    value: 'Assistant intégré',              color: '#0EA5E9', action: () => {router.push('/(app)/chat');} },
+  { icon: 'logo-whatsapp'    as const, label: 'WhatsApp',     value: '+237 6 99 71 23 14',             color: '#25D366', action: () => Linking.openURL('https://wa.me/237699712314') },
 ];
 
 export default function HelpScreen() {

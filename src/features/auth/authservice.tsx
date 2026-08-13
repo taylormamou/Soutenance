@@ -6,28 +6,42 @@ export const authService = {
 
   // ── Inscription ─────────────────────────────────────────────────────────────
   async register(data: RegisterData) {
-    // 1. Créer le compte Supabase Auth
+    // 1. Créer le compte Auth + métadonnées (lues par le trigger si présent)
     const { data: authData, error: authError } = await supabase.auth.signUp({
-      email:    data.email,
+      email: data.email,
       password: data.password,
+      options: {
+        data: {
+          prenom: data.prenom,
+          nom: data.nom,
+          telephone: data.telephone ?? null,
+          niveau_lsf: data.niveauLSF ?? 'debutant',
+          role: data.role ?? 'learner',
+        },
+      },
     });
+
     if (authError) throw authError;
     if (!authData.user) throw new Error('Création du compte échouée.');
 
-    // 2. Insérer le profil dans la table `profiles`
+    // 2. Profil : upsert = pas d'erreur si le trigger l'a déjà créé
     const { error: profileError } = await supabase
       .from('profiles')
-      .insert({
-        id:         authData.user.id,     // même ID que auth.users
-        prenom:     data.prenom,
-        nom:        data.nom,
-        email:      data.email,
-        telephone:  data.telephone ?? null,
-        niveau_lsf: data.niveauLSF ?? 'debutant',
-        role:       data.role       ?? 'learner',
-        xp:         0,
-        streak:     0,
-      });
+      .upsert(
+        {
+          id: authData.user.id,
+          prenom: data.prenom,
+          nom: data.nom,
+          email: data.email,
+          telephone: data.telephone ?? null,
+          niveau_lsf: data.niveauLSF ?? 'debutant',
+          role: data.role ?? 'learner',
+          xp: 0,
+          streak: 0,
+        },
+        { onConflict: 'id' }
+      );
+
     if (profileError) throw profileError;
 
     return authData;
@@ -46,14 +60,13 @@ export const authService = {
     if (error) throw error;
   },
 
-  // authService.ts — resetPassword corrigé
-async resetPassword(email: string) {
-  console.log('[OTP] Envoi vers :', email);
-  const { error } = await supabase.auth.resetPasswordForEmail(email);
-  // ❌ NE PAS mettre redirectTo ici → force un lien au lieu d'un code
-  console.log('[OTP] Résultat :', error ?? 'OK ✓');
-  if (error) throw error;
-},
+  // ── Reset password (OTP) ─────────────────────────────────────────────────────
+  async resetPassword(email: string) {
+    console.log('[OTP] Envoi vers :', email);
+    const { error } = await supabase.auth.resetPasswordForEmail(email);
+    console.log('[OTP] Résultat :', error ?? 'OK ✓');
+    if (error) throw error;
+  },
 
   // ── Mise à jour du mot de passe (après OTP) ──────────────────────────────────
   async updatePassword(newPassword: string) {
@@ -61,7 +74,7 @@ async resetPassword(email: string) {
     if (error) throw error;
   },
 
-  // ── Récupérer la session active ──────────────────────────────────────────────
+  // ── Session active ───────────────────────────────────────────────────────────
   async getSession() {
     const { data: { session }, error } = await supabase.auth.getSession();
     if (error) throw error;

@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFonts, Sora_300Light, Sora_400Regular, Sora_600SemiBold, Sora_800ExtraBold } from '@expo-google-fonts/sora';
 import { useTheme } from 'src/constants/theme';
 import { useAppSettings } from 'src/context/AppSettingsContext';
+import { Alert } from 'react-native';
 
 const { width } = Dimensions.get('window');
 

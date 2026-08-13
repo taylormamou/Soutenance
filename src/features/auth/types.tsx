@@ -6,15 +6,16 @@ export interface User {
   nom:         string;
   email:       string;
   telephone?:  string;
-  avatarUrl?:  string;
+  avatar_url?:  string;
   niveauLSF:   'debutant' | 'intermediaire' | 'avance' | 'natif';
   role:        'learner' | 'interpreter' | 'deaf' | 'researcher';
   xp:          number;
   streak:      number;
-  createdAt?:  string;
+  created_at?:  string;
 }
 
 export interface LoginCredentials {
+  telephone: string;
   email:    string;
   password: string;
 }

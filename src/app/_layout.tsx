@@ -6,6 +6,7 @@ import { AuthProvider } from 'src/features/auth/authprovider';
 import { ObjectDetectionProvider } from 'src/features/Object-detection/ObjectDetectionProvider';
 import { SignRecognitionProvider } from 'src/features/Sign-Recognisation/SignRecognisationProvider';
 import { LearningProvider } from 'src/features/learning/LearningProvider';
+import { CommunityProvider } from 'src/features/community/CommunityProvider'; 
 import { AppSettingsProvider } from '../context/AppSettingsContext';
 import { useTheme } from 'src/constants/theme';
 
@@ -38,7 +39,9 @@ export default function RootLayout() {
             <ObjectDetectionProvider>
               <SignRecognitionProvider>
                 <LearningProvider>
-                  <RootLayoutContent />
+                  <CommunityProvider>  
+                    <RootLayoutContent />
+                  </CommunityProvider>
                 </LearningProvider>
               </SignRecognitionProvider>
             </ObjectDetectionProvider>

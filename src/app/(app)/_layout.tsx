@@ -39,6 +39,7 @@ export default function AppLayout() {
         },
         tabBarActiveTintColor: '#a78bfa',
         tabBarInactiveTintColor: theme.textSecondary,
+        tabBarHideOnKeyboard: true,
       }}
     >
       {/* ── Onglets visibles ── */}
@@ -101,6 +102,8 @@ export default function AppLayout() {
       <Tabs.Screen name="notification/index" options={{ href: null }} />
       <Tabs.Screen name="search/index" options={{ href: null }} />
       <Tabs.Screen name="translate/index" options={{ href: null }} />
+      <Tabs.Screen name="chat/community" options={{ href: null }} />
+      <Tabs.Screen name="chat/ai" options={{ href: null }} />
     </Tabs>
   );
 }

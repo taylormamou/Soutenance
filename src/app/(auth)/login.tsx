@@ -8,51 +8,45 @@ import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFonts, Sora_300Light, Sora_400Regular, Sora_600SemiBold, Sora_800ExtraBold } from '@expo-google-fonts/sora';
 import * as WebBrowser from 'expo-web-browser';
-import * as Google from 'expo-auth-session/providers/google';
 import * as AppleAuthentication from 'expo-apple-authentication';
 import { useTheme } from 'src/constants/theme';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from 'src/features/auth/authprovider';
- 
+import { supabase } from '@/src/lib/supabase';
+
 WebBrowser.maybeCompleteAuthSession();
- 
+
 export default function Login() {
   const router = useRouter();
   const { theme, isDark } = useTheme();
-  const { login } = useAuth();
- 
+  const { login, refreshUser } = useAuth();
+
   const [email,    setEmail]    = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [focused,  setFocused]  = useState<string | null>(null);
   const [loading,  setLoading]  = useState(false);
- 
+
+  // Ajoute ces états en haut
+  const [phoneStep,  setPhoneStep]  = useState<'idle' | 'otp'>('idle');
+  const [phone,      setPhone]      = useState('');
+  const [otp,        setOtp]        = useState('');
+
   // ── Animations ───────────────────────────────────────────────────────────────
   const fade  = useRef(new Animated.Value(0)).current;
   const slide = useRef(new Animated.Value(20)).current;
- 
-  // ── Google Auth ──────────────────────────────────────────────────────────────
-  const [request, response, promptAsync] = Google.useAuthRequest({
-    androidClientId: 'ANDROID_CLIENT_ID.apps.googleusercontent.com',
-    iosClientId:     'IOS_CLIENT_ID.apps.googleusercontent.com',
-    webClientId:     'WEB_CLIENT_ID.apps.googleusercontent.com',
-  });
- 
+
   const [fontsLoaded] = useFonts({
     Sora_300Light, Sora_400Regular, Sora_600SemiBold, Sora_800ExtraBold,
   });
- 
-  useEffect(() => {
-    if (response?.type === 'success') router.replace('/(app)');
-  }, [response]);
- 
+
   useEffect(() => {
     Animated.parallel([
       Animated.timing(fade,  { toValue: 1, duration: 600, useNativeDriver: true }),
       Animated.spring(slide, { toValue: 0, friction: 10, tension: 65, useNativeDriver: true }),
     ]).start();
   }, []);
- 
+
   // ── Handlers ─────────────────────────────────────────────────────────────────
   const handleEmail = async () => {
     if (!email || !password)
@@ -67,28 +61,129 @@ export default function Login() {
       setLoading(false);
     }
   };
- 
+
+  // ── Connexion Google (via Supabase OAuth) ────────────────────────────────────
   const handleGoogle = async () => {
-    try { await promptAsync(); }
-    catch (e: any) { Alert.alert('Erreur Google', e.message); }
+    try {
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: 'monmiroir://auth/callback',  // ton scheme
+          skipBrowserRedirect: true,
+        },
+      });
+
+      if (error) throw error;
+      if (!data.url) throw new Error('Pas d\'URL OAuth');
+
+      const result = await WebBrowser.openAuthSessionAsync(
+        data.url,
+        'monmiroir://auth/callback'
+      );
+
+      if (result.type === 'success' && result.url) {
+        // ⚠️ Supabase renvoie les tokens dans le FRAGMENT de l'URL
+        // (après le `#`), pas dans les query params (après le `?`).
+        // `url.searchParams` ne lit jamais le fragment : il faut le parser
+        // manuellement avec URLSearchParams.
+        const hash = result.url.split('#')[1] ?? '';
+        const params = new URLSearchParams(hash);
+        const access_token  = params.get('access_token');
+        const refresh_token = params.get('refresh_token');
+
+        if (access_token && refresh_token) {
+          await supabase.auth.setSession({ access_token, refresh_token });
+          await refreshUser();
+          router.replace('/(app)');
+        } else {
+          Alert.alert('Erreur Google', "Impossible de récupérer la session.");
+        }
+      }
+    } catch (e: any) {
+      Alert.alert('Erreur Google', e.message);
+    }
   };
- 
+
+
   const handleApple = async () => {
     try {
-      await AppleAuthentication.signInAsync({
+      const credential = await AppleAuthentication.signInAsync({
         requestedScopes: [
           AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
           AppleAuthentication.AppleAuthenticationScope.EMAIL,
         ],
       });
+
+      if (!credential.identityToken) throw new Error('Token Apple manquant');
+
+      // ← Passe le token à Supabase directement
+      const { data, error } = await supabase.auth.signInWithIdToken({
+        provider: 'apple',
+        token: credential.identityToken,
+      });
+
+      if (error) throw error;
+
+      await refreshUser();
       router.replace('/(app)');
     } catch (e: any) {
-      if (e.code !== 'ERR_REQUEST_CANCELED') Alert.alert('Erreur Apple', e.message);
+      if (e.code !== 'ERR_REQUEST_CANCELED') {
+        Alert.alert('Erreur Apple', e.message);
+      }
     }
   };
- 
+
+
+
+  // ── Connexion par Téléphone ───────────────────────────────────────────────
+  const handlePhone = async () => {
+    if (phoneStep === 'idle') {
+      let fullPhone = phone.trim();
+      if (!fullPhone.startsWith('+')) {
+        fullPhone = '+237' + fullPhone.replace(/\s/g, '');
+      }
+
+      setLoading(true);
+      try {
+        const { error } = await supabase.auth.signInWithOtp({
+          phone: fullPhone,
+        });
+
+        if (error) throw error;
+
+        setPhoneStep('otp');
+        Alert.alert('Code envoyé', `Un SMS a été envoyé au ${fullPhone}`);
+      } catch (e: any) {
+        Alert.alert('Erreur', e.message);
+      } finally {
+        setLoading(false);
+      }
+    } else {
+      // Vérification OTP (inchangé)
+      if (!otp.trim()) return Alert.alert('Erreur', 'Entre le code');
+
+      setLoading(true);
+      try {
+        const { error } = await supabase.auth.verifyOtp({
+          phone: phone.startsWith('+') ? phone : '+237' + phone.replace(/\s/g, ''),
+          token: otp.trim(),
+          type: 'sms',
+        });
+
+        if (error) throw error;
+
+        await refreshUser();
+        router.replace('/(app)');
+      } catch (e: any) {
+        Alert.alert('Code invalide', e.message);
+      } finally {
+        setLoading(false);
+      }
+    }
+  };
+
   if (!fontsLoaded) return null;
- 
+
   // ── Couleurs dynamiques ───────────────────────────────────────────────────────
   const glowColor    = isDark ? 'rgba(99,102,241,0.1)'  : 'rgba(99,102,241,0.06)';
   const cornerColor  = isDark ? 'rgba(99,102,241,0.4)'  : theme.primary + '55';
@@ -99,19 +194,19 @@ export default function Login() {
   const sepTextColor = isDark ? 'rgba(255,255,255,0.25)' : theme.textSecondary;
   const phoneBtnBg   = isDark ? 'rgba(255,255,255,0.04)' : theme.surface;
   const phoneBorder  = isDark ? 'rgba(255,255,255,0.08)' : theme.border;
- 
+
   return (
     <View style={[s.root, { backgroundColor: theme.background }]}>
- 
+
       {/* Lueur décorative */}
       <View style={[s.glow, { backgroundColor: glowColor }]} />
- 
+
       {/* Coins HUD */}
       <View style={[s.corner, s.cTL, { borderColor: cornerColor }]} />
       <View style={[s.corner, s.cTR, { borderColor: cornerColor }]} />
       <View style={[s.corner, s.cBL, { borderColor: cornerColor }]} />
       <View style={[s.corner, s.cBR, { borderColor: cornerColor }]} />
- 
+
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1 }}>
         <ScrollView
           contentContainerStyle={s.scroll}
@@ -119,7 +214,7 @@ export default function Login() {
           showsVerticalScrollIndicator={false}
         >
           <Animated.View style={{ opacity: fade, transform: [{ translateY: slide }] }}>
- 
+
             {/* En-tête */}
             <View style={s.header}>
               <Text style={[s.title, { color: theme.textPrimary }]}>
@@ -129,7 +224,7 @@ export default function Login() {
                 Connecte-toi pour continuer
               </Text>
             </View>
- 
+
             {/* Email */}
             <View style={s.fieldGroup}>
               <Text style={[s.label, { color: theme.textSecondary }]}>Email</Text>
@@ -153,7 +248,7 @@ export default function Login() {
                 />
               </View>
             </View>
- 
+
             {/* Mot de passe */}
             <View style={s.fieldGroup}>
               <View style={s.labelRow}>
@@ -183,7 +278,7 @@ export default function Login() {
                 </TouchableOpacity>
               </View>
             </View>
- 
+
             {/* Bouton principal */}
             <TouchableOpacity
               activeOpacity={0.88}
@@ -206,26 +301,25 @@ export default function Login() {
                 )}
               </LinearGradient>
             </TouchableOpacity>
- 
+
             {/* Séparateur */}
             <View style={s.sep}>
               <View style={[s.sepLine, { backgroundColor: sepColor }]} />
               <Text style={[s.sepText, { color: sepTextColor }]}>ou</Text>
               <View style={[s.sepLine, { backgroundColor: sepColor }]} />
             </View>
- 
+
             {/* Google */}
             <TouchableOpacity
               style={[s.socialBtn, { backgroundColor: theme.surface, borderColor: theme.border }]}
               activeOpacity={0.85}
               onPress={handleGoogle}
-              disabled={!request}
             >
               <Text style={s.googleG}>G</Text>
               <Text style={[s.socialLabel, { color: theme.textPrimary }]}>Continuer avec Google</Text>
               <Text style={[s.chevron, { color: theme.textSecondary }]}>›</Text>
             </TouchableOpacity>
- 
+
             {/* Apple (iOS uniquement) */}
             {Platform.OS === 'ios' && (
               <TouchableOpacity style={[s.socialBtn, s.appleBtn]} activeOpacity={0.85} onPress={handleApple}>
@@ -234,18 +328,65 @@ export default function Login() {
                 <Text style={[s.chevron, { color: 'rgba(255,255,255,0.35)' }]}>›</Text>
               </TouchableOpacity>
             )}
- 
+{/*  
             {/* Téléphone */}
-            <TouchableOpacity
-              style={[s.socialBtn, { backgroundColor: phoneBtnBg, borderColor: phoneBorder }]}
-              activeOpacity={0.85}
-              onPress={() => router.push('/(auth)/forgot-password')}
-            >
-              <Text style={s.ico}>📱</Text>
-              <Text style={[s.socialLabel, { color: theme.textSecondary }]}>Continuer avec un téléphone</Text>
-              <Text style={[s.chevron, { color: theme.textSecondary + '55' }]}>›</Text>
-            </TouchableOpacity>
- 
+
+{/* ======================= Section Téléphone ======================= */}
+{/* <View style={[s.fieldGroup, { marginTop: 8 }]}>
+        <View style={[s.field, { backgroundColor: fieldBg, borderColor: fieldBorder }]}>
+          <Text style={s.ico}>📱</Text>
+          <TextInput
+            style={[s.input, { color: theme.textPrimary }]}
+            placeholder="+237 6XX XXX XXX"
+            placeholderTextColor={theme.textSecondary + '80'}
+            keyboardType="phone-pad"
+            value={phone}
+            onChangeText={setPhone}
+            editable={phoneStep === 'idle'}
+          />
+        </View> */}
+
+        {/* {phoneStep === 'otp' && (
+          <View style={[s.field, { backgroundColor: fieldBg, borderColor: fieldBorder, marginTop: 12 }]}>
+            <Text style={s.ico}>🔑</Text>
+            <TextInput
+              style={[s.input, { color: theme.textPrimary }]}
+              placeholder="Code à 6 chiffres"
+              placeholderTextColor={theme.textSecondary + '80'}
+              keyboardType="number-pad"
+              maxLength={6}
+              value={otp}
+              onChangeText={setOtp}
+            />
+          </View>
+        )} */}
+
+        {/* <TouchableOpacity
+          activeOpacity={0.88}
+          onPress={handlePhone}
+          disabled={loading}
+          style={[s.btnWrap, { marginTop: 16 }, loading && { opacity: 0.7 }]}
+        >
+          <LinearGradient
+            colors={[theme.primary, theme.primaryDark]}
+            start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
+            style={s.btn}
+          >
+            {loading ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <>
+                <Ionicons name={phoneStep === 'idle' ? "chatbubble-outline" : "checkmark-circle-outline"} size={18} color="#fff" />
+                <Text style={s.btnText}>
+                  {phoneStep === 'idle' ? "Envoyer le code SMS" : "Vérifier le code"}
+                </Text>
+              </>
+            )}
+          </LinearGradient>
+        </TouchableOpacity>
+      
+</View> */}
+
             {/* Lien inscription */}
             <View style={s.register}>
               <Text style={[s.registerText, { color: theme.textSecondary }]}>
@@ -255,7 +396,7 @@ export default function Login() {
                 <Text style={[s.registerLink, { color: theme.primary }]}>S'inscrire</Text>
               </TouchableOpacity>
             </View>
- 
+
           </Animated.View>
         </ScrollView>
       </KeyboardAvoidingView>

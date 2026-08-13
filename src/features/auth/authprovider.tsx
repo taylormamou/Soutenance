@@ -4,24 +4,21 @@ import { supabase } from 'src/lib/supabase';
 import { authService } from 'src/features/auth/authservice';
 import { User, LoginCredentials, RegisterData } from './types';
 
-// ── Types du contexte ─────────────────────────────────────────────────────────
 interface AuthContextType {
-  user:        User | null;
-  loading:     boolean;
-  login:       (credentials: LoginCredentials) => Promise<void>;
-  register:    (data: RegisterData)            => Promise<void>;
-  logout:      ()                              => Promise<void>;
-  refreshUser: ()                              => Promise<void>;
+  user: User | null;
+  loading: boolean;
+  login: (credentials: LoginCredentials) => Promise<void>;
+  register: (data: RegisterData) => Promise<void>;
+  logout: () => Promise<void>;
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-// ── Provider ──────────────────────────────────────────────────────────────────
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user,    setUser]    = useState<User | null>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Charge le profil depuis `profiles` en fonction de la session active
   const refreshUser = useCallback(async () => {
     try {
       const { data: { session } } = await supabase.auth.getSession();
@@ -29,6 +26,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setUser(null);
         return;
       }
+
       const { data, error } = await supabase
         .from('profiles')
         .select('*')
@@ -36,20 +34,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         .single();
 
       if (error) throw error;
+
       setUser(data as User);
-    } catch {
+    } catch (err) {
+      console.error("Refresh user error:", err);
       setUser(null);
     }
   }, []);
 
-  // Chargement initial + écoute des changements de session
+  // Chargement initial + écoute des changements d'auth
   useEffect(() => {
     refreshUser().finally(() => setLoading(false));
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (_event, session) => {
+      async (_event, session) => {
         if (session?.user) {
-          refreshUser();
+          await refreshUser();
         } else {
           setUser(null);
         }
@@ -59,7 +59,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => subscription.unsubscribe();
   }, [refreshUser]);
 
-  // ── Actions exposées ─────────────────────────────────────────────────────────
   const login = async (credentials: LoginCredentials) => {
     await authService.login(credentials);
     await refreshUser();
@@ -82,7 +81,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 }
 
-// ── Hook ──────────────────────────────────────────────────────────────────────
 export const useAuth = () => {
   const context = useContext(AuthContext);
   if (!context) throw new Error('useAuth doit être utilisé dans un AuthProvider');

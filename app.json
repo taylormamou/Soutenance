@@ -16,14 +16,16 @@
       "supportsTablet": true,
       "infoPlist": {
         "NSCameraUsageDescription": "Allow $(PRODUCT_NAME) to access your camera"
-      }
+      },
+      "softwareKeyboardLayoutMode": "pan"
     },
     "android": {
       "adaptiveIcon": {
         "backgroundColor": "#ffffff",
         "foregroundImage": "./assets/icon.png",
         "backgroundImage": "./assets/icon.png",
-        "monochromeImage": "./assets/icon.png"
+        "monochromeImage": "./assets/icon.png",
+        "softwareKeyboardLayoutMode": "pan"
       },
       "predictiveBackGestureEnabled": false,
       "permissions": [
@@ -39,6 +41,7 @@
       "expo-secure-store",
       "react-native-vision-camera",
       "expo-router",
+      "expo-apple-authentication",
       "expo-font",
       "@react-native-google-signin/google-signin",
       "expo-web-browser",
@@ -48,8 +51,18 @@
         {
           "cameraPermission": "Autoriser l’accès à la caméra pour la détection d’objets."
         }
+      
       ],
-      "expo-video"
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Autorise $(PRODUCT_NAME) à accéder à ton micro."
+        }
+
+      ],
+      "expo-video",
+      "expo-status-bar",
+      "expo-asset" 
     ],
     "extra": {
       "router": {},

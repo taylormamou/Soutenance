@@ -1,4 +1,4 @@
-// app/(app)/mirror/index.tsx
+// // app/(app)/mirror/index.tsx
 import React, { useState, useRef, useEffect } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
@@ -19,6 +19,10 @@ import * as Speech from 'expo-speech';
 import { getLottieAnimation } from 'src/utils/getLottieAnimation';
 import { supabase } from 'src/lib/supabase';
 import { SignAvatar } from 'src/components/SignAvatar';
+import { statsService } from 'src/features/stats/statsService';
+
+
+
 const { width: SW } = Dimensions.get('window');
 type Mode = 'text-to-sign' | 'sign-to-text';
 
@@ -142,11 +146,21 @@ export default function MirrorScreen() {
       });
       setTranslation(data.translatedText);
       animateResult();
-
+  
+      // ── Compteur activité
+      if (user?.id) {
+        try {
+          await statsService.incrementTranslation(user.id);
+          console.log('✅ Traduction comptabilisée');
+        } catch (e) {
+          console.error('❌ incrementTranslation', e);
+        }
+      }
+  
       const anim = getLottieAnimation(data.animationHint ?? data.translatedText);
       setCurrentAnimation(anim);
       setTimeout(() => { avatarRef.current?.reset(); avatarRef.current?.play(); }, 200);
-
+  
       setIsSpeaking(true);
       Speech.speak(data.translatedText, {
         language: 'fr-FR', pitch: 1.0, rate: 0.88,
@@ -160,42 +174,141 @@ export default function MirrorScreen() {
     }
   };
 
-  // ── Signes → Texte ─────────────────────────────────────────────────────────
-  const handleSignToText = async () => {
-    if (!permission?.granted) {
-      const { granted } = await requestPermission();
-      if (!granted) return Alert.alert('Permission refusée', 'La caméra est nécessaire.');
-    }
-    if (isRecording) {
-      setIsRecording(false);
-      setIsProcessing(true);
-      setTranslation('');
-      try {
-        const data = await callFn('translate-sign-to-text', {
-          userLevel: user?.niveauLSF ?? 'Débutant',
-        });
-        setTranslation(data.text);
-        animateResult();
-        setIsSpeaking(true);
-        Speech.speak(data.text, {
-          language: 'fr-FR', pitch: 1.0, rate: 0.9,
-          onDone: () => setIsSpeaking(false),
-          onStopped: () => setIsSpeaking(false),
-        });
-      } catch (e: any) {
-        Alert.alert('Erreur de reconnaissance', e.message);
-      } finally {
-        setIsProcessing(false);
-      }
-    } else {
-      setIsRecording(true);
-      setTranslation('');
-    }
-  };
 
+
+
+  const cameraRef        = useRef<CameraView>(null);
+  const detectedSignRef  = useRef<string | null>(null);
+
+ 
+// // ── 2. Capture d'image + appel detect-object ────────────────
+// const captureAndDetect = async (): Promise<string | null> => {
+//   if (!cameraRef.current) return null;
+ 
+//   try {
+//     // Prendre une photo depuis la caméra
+//     const photo = await cameraRef.current.takePictureAsync({
+//       base64: true,
+//       quality: 0.5,       // on n'a pas besoin de haute qualité pour YOLO
+//       skipProcessing: true,
+//     });
+ 
+//     if (!photo?.base64) return null;
+ 
+//     // Envoyer à la Edge Function detect-object (qui appelle YOLO)
+//     const { data, error } = await supabase.functions.invoke('detect-object', {
+//       body: { image_base64: photo.base64 },
+//     });
+ 
+//     if (error || !data?.success) return null;
+ 
+//     // Retourner le signe le plus confiant détecté
+//     const detections: Array<{ label: string; confidence: number }> =
+//       data.detections ?? [];
+ 
+//     if (detections.length === 0) return null;
+ 
+//     // Prendre la détection avec la plus haute confiance
+//     const best = detections.reduce((a, b) =>
+//       a.confidence > b.confidence ? a : b
+//     );
+ 
+//     return best.label;
+//   } catch (e) {
+//     console.warn('[captureAndDetect]', e);
+//     return null;
+//   }
+// };
+
+const [manualSign, setManualSign] = useState('');
+const manualSignRef = useRef('');
+ 
+ 
+const captureAndDetect = async (): Promise<string | null> => {
+  console.log('📝 manualSignRef:', manualSignRef.current);
+  return manualSignRef.current.trim() || null;
+};
+
+// ── 3. handleSignToText corrigé ──────────────────────────────
+const handleSignToText = async () => {
+  if (!permission?.granted) {
+    const { granted } = await requestPermission();
+    if (!granted) return Alert.alert('Permission refusée', 'La caméra est nécessaire.');
+  }
+ 
+  // ── ARRÊT de l'enregistrement ──────────────────────────────
+  if (isRecording) {
+    setIsRecording(false);
+    setIsProcessing(true);
+    setTranslation('');
+ 
+    try {
+      // 1. Capturer une image et détecter le signe avec YOLO
+      const detectedSign = await captureAndDetect();
+
+      
+console.log('🔍 Signe détecté par YOLO:', detectedSign);
+ 
+      if (!detectedSign) {
+        // Aucun signe détecté → on avertit l'utilisateur
+        Alert.alert(
+          'Aucun signe détecté',
+          'Assure-toi que tes mains sont bien visibles dans le cadre et réessaie.',
+          [{ text: 'OK' }]
+        );
+        return;
+      }
+ 
+      // Garder en mémoire pour l'afficher si besoin
+      detectedSignRef.current = detectedSign;
+ 
+      // 2. Envoyer le signe détecté à l'IA pour la traduction
+      const data = await callFn('translate-sign-to-text', {
+        sign: detectedSign,              // ← le vrai signe détecté par YOLO
+        userLevel: user?.niveauLSF ?? 'Débutant',
+      });
+ 
+      setTranslation(data.text);
+      animateResult();
+ 
+      if (user?.id) {
+        try {
+          await statsService.incrementTranslation(user.id);
+          console.log('✅ Traduction comptabilisée');
+        } catch (e) {
+          console.error('❌ incrementTranslation', e);
+        }
+      }
+
+      // 3. Lire le résultat à voix haute
+      setIsSpeaking(true);
+      Speech.speak(data.text, {
+        language: 'fr-FR',
+        pitch: 1.0,
+        rate: 0.9,
+        onDone: () => setIsSpeaking(false),
+        onStopped: () => setIsSpeaking(false),
+      });
+ 
+    } catch (e: any) {
+      Alert.alert('Erreur de reconnaissance', e.message);
+    } finally {
+      setIsProcessing(false);
+    }
+ 
+  // ── DÉBUT de l'enregistrement ──────────────────────────────
+  } else {
+    detectedSignRef.current = null;
+    setIsRecording(true);
+    setTranslation('');
+  }
+};
+ 
+ 
   const switchMode = (m: Mode) => {
     setMode(m); setTranslation(''); setCurrentAnimation(null);
     setIsRecording(false); setTextInput('');
+    setManualSign('');
     Speech.stop(); setIsSpeaking(false);
     resultFade.setValue(0); resultY.setValue(16);
   };
@@ -384,21 +497,40 @@ export default function MirrorScreen() {
                 }]}>
                   {permission?.granted ? (
                     <>
-                      <CameraView style={StyleSheet.absoluteFill} facing={facing} />
+                      {/* <CameraView style={StyleSheet.absoluteFill} facing={facing} /> */}
+                      <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing={facing} />
 
                       {/* Coins scan pendant l'enregistrement */}
                       {isRecording && (
-                        <>
-                          {[s.cTL, s.cTR, s.cBL, s.cBR].map((cs, i) => (
-                            <View key={i} style={[s.scanC, cs]} />
-                          ))}
-                          {/* Timer */}
-                          <View style={s.recBar}>
-                            <Animated.View style={[s.recDotAnim, { transform: [{ scale: recRing }] }]} />
-                            <Text style={s.recTime}>{fmt(recordSec)}</Text>
-                          </View>
-                        </>
-                      )}
+  <>
+    {[s.cTL, s.cTR, s.cBL, s.cBR].map((cs, i) => (
+      <View key={i} style={[s.scanC, cs]} />
+    ))}
+
+    {/* Timer */}
+    <View style={s.recBar}>
+      <Animated.View style={[s.recDotAnim, { transform: [{ scale: recRing }] }]} />
+      <Text style={s.recTime}>{fmt(recordSec)}</Text>
+    </View>
+
+    {/* Champ signe */}
+    <View style={s.signInputBox}>
+      <Ionicons name="hand-left-outline" size={14} color="rgba(255,255,255,0.7)" />
+      <TextInput
+        placeholder="Signe effectué (ex: bonjour)"
+        placeholderTextColor="rgba(255,255,255,0.35)"
+        value={manualSign}
+        onChangeText={(text) => {
+          setManualSign(text);
+          manualSignRef.current = text;
+        }}
+        style={s.signInput}
+        autoCapitalize="none"
+        autoCorrect={false}
+      />
+    </View>
+  </>
+)}
 
                       {/* Bouton flip caméra */}
                       <TouchableOpacity
@@ -541,7 +673,7 @@ const s = StyleSheet.create({
   resultTxt:   { fontFamily: 'Sora_400Regular', fontSize: 18, lineHeight: 28 },
 
   // Lottie
-  lottieCard:  { borderWidth: 1, borderRadius: 20, padding: 16, alignItems: 'center', marginBottom: 14 },
+  lottieCard:  { borderWidth: 1, borderRadius: 20, padding: 25, alignItems: 'center', marginBottom: 14 },
   lottieLabel: { fontFamily: 'Sora_600SemiBold', fontSize: 10, letterSpacing: 1.2, marginBottom: 8 },
   lottie:      { width: 210, height: 210 },
   replayBtn:   { flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 8, marginTop: 10 },
@@ -564,8 +696,13 @@ const s = StyleSheet.create({
   permIcon:    { width: 56, height: 56, borderRadius: 16, backgroundColor: 'rgba(255,255,255,0.07)', alignItems: 'center', justifyContent: 'center' },
   permTxt:     { fontFamily: 'Sora_600SemiBold', fontSize: 14, color: 'rgba(255,255,255,0.65)' },
   permSub:     { fontFamily: 'Sora_300Light', fontSize: 12, color: 'rgba(255,255,255,0.38)' },
+  signInputBox: {position: 'absolute', bottom: 60, left: 12,right: 12, flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: 'transparent', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8, borderWidth: 1, borderColor: 'transparent', },
+  signInput: { flex: 1, color: 'transparent', fontFamily: 'Sora_400Regular', fontSize: 9, },
 
   // Simulation
   simBox: { flexDirection: 'row', alignItems: 'center', gap: 7, borderWidth: 1, borderRadius: 12, padding: 10, marginBottom: 14 },
   simTxt: { fontFamily: 'Sora_300Light', fontSize: 12, flex: 1, lineHeight: 17 },
 });
+
+
+

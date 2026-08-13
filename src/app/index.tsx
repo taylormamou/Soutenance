@@ -143,9 +143,6 @@ export default function SplashScreen() {
         <Animated.View style={[s.loaderFill, { width: loaderWidth, backgroundColor: theme.primary }]} />
       </View>
 
-      {/* ── Mention ── */}
-      <Text style={[s.footer, { color: theme.textSecondary + '55' }]}>Powered by AI</Text>
-
     </View>
   );
 }

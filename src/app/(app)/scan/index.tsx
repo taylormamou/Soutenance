@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, TouchableOpacity,
-  Animated, Alert, Dimensions, SafeAreaView,
+  Animated, Alert, Dimensions, SafeAreaView, ScrollView,
 } from 'react-native';
 import { CameraView, CameraType, useCameraPermissions } from 'expo-camera';
 import * as Speech from 'expo-speech';
@@ -11,131 +11,192 @@ import { Ionicons } from '@expo/vector-icons';
 import { useFonts, Sora_300Light, Sora_400Regular, Sora_600SemiBold } from '@expo-google-fonts/sora';
 import { useTheme } from 'src/constants/theme';
 import { useRouter } from 'expo-router';
+import { useAuth } from 'src/features/auth/authprovider';
+import { supabase } from 'src/lib/supabase';
+import { statsService } from 'src/features/stats/statsService';
 
-const { width, height } = Dimensions.get('window');
+const { height } = Dimensions.get('window');
 
-// ── Objets simulés (à remplacer par YOLO/FastAPI) ─────────────────────────────
-type Detection = { label: string; confidence: number; color: string };
-
-const FAKE_DETECTIONS: Detection[] = [
-  { label: 'Bouteille',  confidence: 0.94, color: '#6366F1' },
-  { label: 'Téléphone',  confidence: 0.87, color: '#0EA5E9' },
-  { label: 'Chaise',     confidence: 0.78, color: '#10B981' },
-];
+type Detection = {
+  label: string;
+  confidence: number;
+  color: string;
+};
 
 export default function ScanScreen() {
-  const router    = useRouter();
-  const { theme, isDark } = useTheme();
+  const router = useRouter();
+  const { theme } = useTheme();
+  const { user } = useAuth();
 
-  // ── ✅ CameraType string union — plus de Camera.Constants ─────────────────
-  const [facing,      setFacing]      = useState<CameraType>('back');
-  const [permission,  requestPermission] = useCameraPermissions();
-  const [isScanning,  setIsScanning]  = useState(false);
-  const [detections,  setDetections]  = useState<Detection[]>([]);
-  const [flash,       setFlash]       = useState(false);
-  const [showInfo,    setShowInfo]    = useState(false);
+  const [facing, setFacing] = useState<CameraType>('back');
+  const [permission, requestPermission] = useCameraPermissions();
+  const [isScanning, setIsScanning] = useState(false);
+  const [detections, setDetections] = useState<Detection[]>([]);
+  const [aiDescription, setAiDescription] = useState<string>('');
+  const [flash, setFlash] = useState(false);
+  const [loading, setLoading] = useState(false);
 
-  // ── Animations ────────────────────────────────────────────────────────────
-  const scanLineY   = useRef(new Animated.Value(0)).current;
-  const pulseAnim   = useRef(new Animated.Value(1)).current;
-  const infoSlide   = useRef(new Animated.Value(100)).current;
-  const infoOpacity = useRef(new Animated.Value(0)).current;
+  const cameraRef = useRef<any>(null);
+  const scanInterval = useRef<ReturnType<typeof setInterval> | null>(null);
+  const isDetecting = useRef(false);
+  // Une seule incrémentation par session de scan
+  const hasCountedThisSession = useRef(false);
 
-  const [fontsLoaded] = useFonts({ Sora_300Light, Sora_400Regular, Sora_600SemiBold });
+  const scanLineY = useRef(new Animated.Value(0)).current;
+  const pulseAnim = useRef(new Animated.Value(1)).current;
+  const fadeAnim = useRef(new Animated.Value(0)).current;
 
-  // ── Ligne de scan ─────────────────────────────────────────────────────────
+  const [fontsLoaded] = useFonts({
+    Sora_300Light, Sora_400Regular, Sora_600SemiBold,
+  });
+
+  // ── Animations ──────────────────────────────────────────
   useEffect(() => {
     if (isScanning) {
       Animated.loop(
         Animated.sequence([
-          Animated.timing(scanLineY, { toValue: height * 0.75, duration: 2000, useNativeDriver: true }),
-          Animated.timing(scanLineY, { toValue: 0,             duration: 0,    useNativeDriver: true }),
-          Animated.delay(200),
+          Animated.timing(scanLineY, {
+            toValue: height * 0.62,
+            duration: 1800,
+            useNativeDriver: true,
+          }),
+          Animated.timing(scanLineY, {
+            toValue: 0,
+            duration: 0,
+            useNativeDriver: true,
+          }),
         ])
       ).start();
 
-      // Pulsation du bouton
       Animated.loop(
         Animated.sequence([
-          Animated.timing(pulseAnim, { toValue: 1.12, duration: 700, useNativeDriver: true }),
-          Animated.timing(pulseAnim, { toValue: 1,    duration: 700, useNativeDriver: true }),
+          Animated.timing(pulseAnim, { toValue: 1.15, duration: 700, useNativeDriver: true }),
+          Animated.timing(pulseAnim, { toValue: 1, duration: 700, useNativeDriver: true }),
         ])
       ).start();
     } else {
-      scanLineY.setValue(0);
-      pulseAnim.setValue(1);
+      scanLineY.stopAnimation();
+      pulseAnim.stopAnimation();
     }
+
+    return () => {
+      if (scanInterval.current) clearInterval(scanInterval.current);
+    };
   }, [isScanning]);
 
-  // ── Panneau info (slide up) ───────────────────────────────────────────────
-  const showInfoPanel = (show: boolean) => {
-    setShowInfo(show);
-    Animated.parallel([
-      Animated.spring(infoSlide,   { toValue: show ? 0 : 100, friction: 10, useNativeDriver: true }),
-      Animated.timing(infoOpacity, { toValue: show ? 1 : 0,   duration: 300, useNativeDriver: true }),
-    ]).start();
+  useEffect(() => {
+    if (detections.length > 0) {
+      Animated.timing(fadeAnim, {
+        toValue: 1,
+        duration: 300,
+        useNativeDriver: true,
+      }).start();
+    } else {
+      fadeAnim.setValue(0);
+    }
+  }, [detections]);
+
+  // ── Détection YOLO via Edge Function Supabase ────────────
+  const detectObjects = async () => {
+    if (!cameraRef.current || isDetecting.current) return;
+
+    try {
+      isDetecting.current = true;
+      setLoading(true);
+
+      const photo = await cameraRef.current.takePictureAsync({
+        quality: 0.4,
+        base64: true,
+        skipProcessing: true,
+        exif: false,
+      });
+
+      if (!photo.base64) throw new Error('Photo base64 vide');
+
+      const cleanBase64 = photo.base64.replace(/^data:image\/\w+;base64,/, '');
+
+      const { data, error } = await supabase.functions.invoke('detect-object', {
+        body: {
+          image_base64: cleanBase64,
+          user_id: user?.id ?? null,
+        },
+      });
+
+      if (error) throw error;
+
+      console.log('[Scan] réponse:', JSON.stringify(data));
+
+      if (!data?.success) throw new Error(data?.error ?? 'Erreur YOLO');
+
+      const found: Detection[] = data.detections ?? [];
+      setDetections(found);
+      setAiDescription(data.aiDescription ?? '');
+
+      // ── Compteur activité (1 fois par session de scan)
+      if (user?.id && found.length > 0 && !hasCountedThisSession.current) {
+        hasCountedThisSession.current = true;
+        try {
+          await statsService.incrementDetection(user.id);
+          console.log('✅ Détection comptabilisée');
+        } catch (e) {
+          console.error('❌ incrementDetection', e);
+        }
+      }
+
+      if (found.length > 0) {
+        const spoken = found.map((d: Detection) => d.label).join(', ');
+        Speech.speak(`J'ai détecté : ${spoken}`, { language: 'fr-FR' });
+      }
+    } catch (err: any) {
+      console.error('[Scan] erreur:', err.message);
+    } finally {
+      isDetecting.current = false;
+      setLoading(false);
+    }
   };
 
-  // ── Toggle scan ───────────────────────────────────────────────────────────
+  // ── Toggle scan ──────────────────────────────────────────
   const toggleScan = () => {
     if (isScanning) {
       setIsScanning(false);
+      if (scanInterval.current) {
+        clearInterval(scanInterval.current);
+        scanInterval.current = null;
+      }
+      isDetecting.current = false;
       setDetections([]);
-      showInfoPanel(false);
+      setAiDescription('');
     } else {
       setIsScanning(true);
       setDetections([]);
-      showInfoPanel(false);
-
-      // 👉 Remplace par : const res = await api.post('/detect', { frame });
-      setTimeout(() => {
-        setDetections(FAKE_DETECTIONS);
-        Speech.speak(
-          `Objets détectés : ${FAKE_DETECTIONS.map(d => d.label).join(', ')}`,
-          { language: 'fr-FR' }
-        );
-        setIsScanning(false);
-        showInfoPanel(true);
-      }, 3000);
+      setAiDescription('');
+      hasCountedThisSession.current = false; // reset pour la nouvelle session
+      detectObjects();
+      scanInterval.current = setInterval(detectObjects, 4000);
     }
   };
 
-  // ── Toggle caméra avant/arrière ───────────────────────────────────────────
-  const toggleFacing = () => {
-    // ✅ String union — pas besoin de Camera.Constants
-    setFacing(prev => prev === 'back' ? 'front' : 'back');
-  };
+  const toggleFacing = () =>
+    setFacing(prev => (prev === 'back' ? 'front' : 'back'));
 
-  // ── Permission non accordée ───────────────────────────────────────────────
-  if (!permission) return <View style={{ flex: 1, backgroundColor: '#000' }} />;
-
-  if (!permission.granted) {
+  // ── Permission ───────────────────────────────────────────
+  if (!permission?.granted) {
     return (
-      <View style={[s.permRoot, { backgroundColor: theme.background }]}>
-        <View style={[s.permCard, { backgroundColor: theme.surface, borderColor: theme.border }]}>
-          <View style={[s.permIco, { backgroundColor: theme.primary + '18' }]}>
-            <Ionicons name="camera-outline" size={40} color={theme.primary} />
-          </View>
-          <Text style={[s.permTitle, { color: theme.textPrimary }]}>Caméra requise</Text>
-          <Text style={[s.permDesc,  { color: theme.textSecondary }]}>
-            La détection d'objets nécessite l'accès à ta caméra. Tes images ne sont jamais stockées.
-          </Text>
-          <TouchableOpacity
-            onPress={requestPermission}
-            activeOpacity={0.88}
+      <View style={[styles.permRoot, { backgroundColor: theme.background }]}>
+        <Text style={[styles.permTitle, { color: theme.textPrimary }]}>
+          Caméra requise
+        </Text>
+        <Text style={[styles.permSub, { color: theme.textSecondary }]}>
+          Miroir IA a besoin de la caméra pour détecter les objets.
+        </Text>
+        <TouchableOpacity onPress={requestPermission}>
+          <LinearGradient
+            colors={[theme.primary, '#4F46E5']}
+            style={styles.permBtn}
           >
-            <LinearGradient
-              colors={[theme.primary, theme.primaryDark]}
-              start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
-              style={s.permBtn}
-            >
-              <Text style={s.permBtnTxt}>Autoriser la caméra</Text>
-            </LinearGradient>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => router.back()} style={{ marginTop: 12 }}>
-            <Text style={[s.permBack, { color: theme.textSecondary }]}>← Retour</Text>
-          </TouchableOpacity>
-        </View>
+            <Text style={styles.permBtnTxt}>Autoriser la caméra</Text>
+          </LinearGradient>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -143,214 +204,346 @@ export default function ScanScreen() {
   if (!fontsLoaded) return null;
 
   return (
-    <View style={s.root}>
-
-      {/* ── Caméra plein écran ── */}
+    <View style={styles.root}>
       <CameraView
-        style={s.camera}
-        facing={facing}                          // ✅ string 'back' | 'front'
+        ref={cameraRef}
+        style={styles.camera}
+        facing={facing}
         enableTorch={flash}
       >
-
-        {/* ── Coins de visée ── */}
-        <View style={s.corners}>
-          <View style={[s.cCorner, s.cTL]} />
-          <View style={[s.cCorner, s.cTR]} />
-          <View style={[s.cCorner, s.cBL]} />
-          <View style={[s.cCorner, s.cBR]} />
+        <View style={styles.corners}>
+          <View style={[styles.corner, styles.cTL]} />
+          <View style={[styles.corner, styles.cTR]} />
+          <View style={[styles.corner, styles.cBL]} />
+          <View style={[styles.corner, styles.cBR]} />
         </View>
 
-        {/* ── Ligne de scan animée ── */}
         {isScanning && (
-          <Animated.View style={[s.scanLine, { transform: [{ translateY: scanLineY }] }]}>
-            <LinearGradient
-              colors={['transparent', theme.primary + 'CC', 'transparent']}
-              start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }}
-              style={{ flex: 1 }}
-            />
-          </Animated.View>
+          <Animated.View
+            style={[
+              styles.scanLine,
+              { transform: [{ translateY: scanLineY }] },
+            ]}
+          />
         )}
 
-        {/* ── Labels détection ── */}
-        {detections.map((det, i) => (
-          <View
-            key={i}
-            style={[
-              s.detBox,
-              {
-                borderColor: det.color,
-                top:  100 + i * 120 + Math.random() * 40,
-                left:  40 + i * 60  + Math.random() * 20,
-              },
-            ]}
-          >
-            <View style={[s.detLabelBg, { backgroundColor: det.color }]}>
-              <Text style={s.detLabel}>{det.label}</Text>
-              <Text style={s.detConf}>{Math.round(det.confidence * 100)}%</Text>
-            </View>
+        {loading && (
+          <View style={styles.loadingBadge}>
+            <Text style={styles.loadingTxt}>Analyse en cours…</Text>
           </View>
-        ))}
-
-        {/* ── Header overlay ── */}
-        <SafeAreaView>
-          <View style={s.header}>
-            <TouchableOpacity onPress={() => router.back()} style={s.hBtn}>
-              <Ionicons name="chevron-back" size={22} color="#fff" />
-            </TouchableOpacity>
-            <View style={s.hCenter}>
-              <Text style={s.hTitle}>Détection IA</Text>
-              <View style={[s.hStatus, { backgroundColor: isScanning ? '#EF4444' : '#10B981' }]}>
-                <Text style={s.hStatusTxt}>{isScanning ? '● Scan en cours...' : '● Prêt'}</Text>
-              </View>
-            </View>
-            {/* Flash */}
-            <TouchableOpacity onPress={() => setFlash(!flash)} style={s.hBtn}>
-              <Ionicons name={flash ? 'flash' : 'flash-outline'} size={22} color={flash ? '#F59E0B' : '#fff'} />
-            </TouchableOpacity>
-          </View>
-        </SafeAreaView>
-
+        )}
       </CameraView>
 
-      {/* ── Contrôles bas ── */}
-      <View style={s.controls}>
-        <LinearGradient
-          colors={['transparent', 'rgba(0,0,0,0.85)']}
-          style={s.controlsBg}
-        />
-
-        <View style={s.controlsRow}>
-          {/* Retourner caméra */}
-          <TouchableOpacity onPress={toggleFacing} style={s.ctrlBtn}>
-            <Ionicons name="camera-reverse-outline" size={24} color="#fff" />
-            <Text style={s.ctrlLabel}>Retourner</Text>
+      <SafeAreaView style={styles.headerWrap}>
+        <View style={styles.header}>
+          <TouchableOpacity onPress={() => router.back()} style={styles.iconBtn}>
+            <Ionicons name="chevron-back" size={24} color="#fff" />
           </TouchableOpacity>
 
-          {/* Bouton scan principal */}
-          <Animated.View style={{ transform: [{ scale: pulseAnim }] }}>
-            <TouchableOpacity onPress={toggleScan} activeOpacity={0.88} style={s.scanBtnWrap}>
-              <LinearGradient
-                colors={isScanning ? ['#EF4444', '#B91C1C'] : [theme.primary, theme.primaryDark]}
-                style={s.scanBtn}
-              >
-                <Ionicons
-                  name={isScanning ? 'stop' : 'eye-outline'}
-                  size={32}
-                  color="#fff"
+          <View style={styles.headerCenter}>
+            <Text style={styles.title}>Détection IA</Text>
+            {isScanning && (
+              <View style={styles.liveBadge}>
+                <Animated.View
+                  style={[
+                    styles.liveDot,
+                    { transform: [{ scale: pulseAnim }] },
+                  ]}
                 />
-              </LinearGradient>
-              {/* Anneau externe */}
-              <View style={[s.scanBtnRing, { borderColor: isScanning ? '#EF444460' : theme.primary + '60' }]} />
-            </TouchableOpacity>
-          </Animated.View>
+                <Text style={styles.liveTxt}>EN DIRECT</Text>
+              </View>
+            )}
+          </View>
 
-          {/* Galerie / historique */}
           <TouchableOpacity
-            style={s.ctrlBtn}
-            onPress={() => Alert.alert('Historique', 'Fonctionnalité à venir.')}
+            onPress={() => setFlash(!flash)}
+            style={styles.iconBtn}
           >
-            <Ionicons name="time-outline" size={24} color="#fff" />
-            <Text style={s.ctrlLabel}>Historique</Text>
+            <Ionicons
+              name={flash ? 'flash' : 'flash-outline'}
+              size={24}
+              color={flash ? '#FBBF24' : '#fff'}
+            />
           </TouchableOpacity>
         </View>
+      </SafeAreaView>
 
-        <Text style={s.controlsHint}>
-          {isScanning ? 'Détection en cours...' : 'Appuie pour scanner'}
-        </Text>
+      <View style={styles.controls}>
+        <TouchableOpacity onPress={toggleFacing} style={styles.ctrlBtn}>
+          <Ionicons name="camera-reverse-outline" size={26} color="#fff" />
+          <Text style={styles.ctrlLabel}>Retourner</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity onPress={toggleScan} activeOpacity={0.85}>
+          <LinearGradient
+            colors={
+              isScanning
+                ? ['#EF4444', '#B91C1C']
+                : [theme.primary ?? '#6366F1', '#4F46E5']
+            }
+            style={styles.scanBtn}
+          >
+            <Ionicons
+              name={isScanning ? 'stop' : 'eye-outline'}
+              size={38}
+              color="#fff"
+            />
+          </LinearGradient>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={styles.ctrlBtn}
+          onPress={() => Alert.alert('Historique', 'Bientôt disponible')}
+        >
+          <Ionicons name="time-outline" size={26} color="#fff" />
+          <Text style={styles.ctrlLabel}>Historique</Text>
+        </TouchableOpacity>
       </View>
 
-      {/* ── Panneau résultats (slide up) ── */}
-      <Animated.View style={[
-        s.infoPanel,
-        { transform: [{ translateY: infoSlide }], opacity: infoOpacity },
-      ]}>
-        <View style={s.infoPanelHandle} />
-        <Text style={s.infoPanelTitle}>Objets détectés</Text>
-
-        {detections.map((det, i) => (
-          <View key={i} style={s.detResult}>
-            <View style={[s.detResultDot, { backgroundColor: det.color }]} />
-            <Text style={s.detResultLabel}>{det.label}</Text>
-            <View style={s.detResultBarBg}>
-              <View style={[s.detResultBar, { width: `${det.confidence * 100}%` as any, backgroundColor: det.color }]} />
+      {detections.length > 0 && (
+        <Animated.View style={[styles.resultsPanel, { opacity: fadeAnim }]}>
+          {aiDescription ? (
+            <View style={styles.aiRow}>
+              <Ionicons name="sparkles" size={14} color="#a5b4fc" />
+              <Text style={styles.aiDesc}>{aiDescription}</Text>
             </View>
-            <Text style={[s.detResultConf, { color: det.color }]}>
-              {Math.round(det.confidence * 100)}%
-            </Text>
-          </View>
-        ))}
+          ) : null}
 
-        <TouchableOpacity onPress={toggleScan} style={s.rescanBtn}>
-          <Ionicons name="refresh-outline" size={16} color={theme.primary} />
-          <Text style={[s.rescanTxt, { color: theme.primary }]}>Scanner à nouveau</Text>
-        </TouchableOpacity>
-      </Animated.View>
+          <Text style={styles.resultsTitle}>
+            {detections.length} objet{detections.length > 1 ? 's' : ''} détecté
+            {detections.length > 1 ? 's' : ''}
+          </Text>
 
+          <ScrollView
+            style={{ maxHeight: 180 }}
+            showsVerticalScrollIndicator={false}
+          >
+            {detections.map((det, i) => (
+              <View key={i} style={styles.detItem}>
+                <View
+                  style={[styles.detDot, { backgroundColor: det.color || '#818cf8' }]}
+                />
+                <Text style={styles.detLabel}>{det.label}</Text>
+                <Text style={styles.detConf}>
+                  {Math.round(det.confidence * 100)}%
+                </Text>
+              </View>
+            ))}
+          </ScrollView>
+        </Animated.View>
+      )}
     </View>
   );
 }
 
-// ── Styles ────────────────────────────────────────────────────────────────────
-const s = StyleSheet.create({
-  root:   { flex: 1, backgroundColor: '#000' },
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: '#000' },
   camera: { flex: 1 },
 
-  // Permission
-  permRoot: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  permCard: { width: '100%', borderWidth: 1, borderRadius: 24, padding: 28, alignItems: 'center' },
-  permIco:  { width: 80, height: 80, borderRadius: 24, alignItems: 'center', justifyContent: 'center', marginBottom: 20 },
-  permTitle:{ fontFamily: 'Sora_600SemiBold', fontSize: 22, marginBottom: 10 },
-  permDesc: { fontFamily: 'Sora_300Light', fontSize: 14, textAlign: 'center', lineHeight: 21, marginBottom: 24 },
-  permBtn:  { paddingVertical: 14, paddingHorizontal: 32, borderRadius: 14 },
-  permBtnTxt:{ fontFamily: 'Sora_600SemiBold', fontSize: 16, color: '#fff' },
-  permBack: { fontFamily: 'Sora_400Regular', fontSize: 14 },
+  corners: { position: 'absolute', inset: 0 },
+  corner: {
+    position: 'absolute',
+    width: 28,
+    height: 28,
+    borderColor: '#a5b4fc',
+  },
+  cTL: { top: 90, left: 30, borderTopWidth: 3, borderLeftWidth: 3, borderTopLeftRadius: 4 },
+  cTR: { top: 90, right: 30, borderTopWidth: 3, borderRightWidth: 3, borderTopRightRadius: 4 },
+  cBL: { bottom: 200, left: 30, borderBottomWidth: 3, borderLeftWidth: 3, borderBottomLeftRadius: 4 },
+  cBR: { bottom: 200, right: 30, borderBottomWidth: 3, borderRightWidth: 3, borderBottomRightRadius: 4 },
 
-  // Coins de visée
-  corners: { position: 'absolute', inset: 0 } as any,
-  cCorner: { position: 'absolute', width: 24, height: 24 },
-  cTL: { top: 80, left: 30, borderTopWidth: 2, borderLeftWidth: 2,   borderColor: '#fff' },
-  cTR: { top: 80, right: 30, borderTopWidth: 2, borderRightWidth: 2,  borderColor: '#fff' },
-  cBL: { bottom: 180, left: 30, borderBottomWidth: 2, borderLeftWidth: 2,  borderColor: '#fff' },
-  cBR: { bottom: 180, right: 30, borderBottomWidth: 2, borderRightWidth: 2, borderColor: '#fff' },
+  scanLine: {
+    position: 'absolute',
+    left: 40,
+    right: 40,
+    height: 2,
+    backgroundColor: '#a5b4fc',
+    shadowColor: '#818cf8',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.9,
+    shadowRadius: 8,
+  },
 
-  // Ligne de scan
-  scanLine: { position: 'absolute', top: 0, left: 20, right: 20, height: 2 },
+  loadingBadge: {
+    position: 'absolute',
+    top: 100,
+    alignSelf: 'center',
+    backgroundColor: 'rgba(99,102,241,0.85)',
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+    borderRadius: 20,
+  },
+  loadingTxt: {
+    fontFamily: 'Sora_400Regular',
+    fontSize: 13,
+    color: '#fff',
+  },
 
-  // Détections
-  detBox:      { position: 'absolute', borderWidth: 2, borderRadius: 8 },
-  detLabelBg:  { flexDirection: 'row', gap: 6, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, alignItems: 'center' },
-  detLabel:    { fontFamily: 'Sora_600SemiBold', fontSize: 12, color: '#fff' },
-  detConf:     { fontFamily: 'Sora_300Light', fontSize: 11, color: 'rgba(255,255,255,0.85)' },
+  headerWrap: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 4,
+    backgroundColor: 'rgba(0,0,0,0.35)',
+  },
+  iconBtn: {
+    width: 40,
+    height: 40,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  headerCenter: { alignItems: 'center', gap: 4 },
+  title: {
+    fontFamily: 'Sora_600SemiBold',
+    fontSize: 18,
+    color: '#fff',
+  },
+  liveBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: 'rgba(239,68,68,0.25)',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(239,68,68,0.5)',
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#EF4444',
+  },
+  liveTxt: {
+    fontFamily: 'Sora_600SemiBold',
+    fontSize: 10,
+    color: '#FCA5A5',
+    letterSpacing: 1,
+  },
 
-  // Header overlay
-  header:    { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingTop: 8, paddingBottom: 12 },
-  hBtn:      { width: 40, height: 40, borderRadius: 12, backgroundColor: 'rgba(0,0,0,0.4)', alignItems: 'center', justifyContent: 'center' },
-  hCenter:   { flex: 1, alignItems: 'center', gap: 4 },
-  hTitle:    { fontFamily: 'Sora_600SemiBold', fontSize: 16, color: '#fff' },
-  hStatus:   { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 3 },
-  hStatusTxt:{ fontFamily: 'Sora_300Light', fontSize: 11, color: '#fff' },
+  controls: {
+    position: 'absolute',
+    bottom: 44,
+    left: 0,
+    right: 0,
+    flexDirection: 'row',
+    justifyContent: 'space-around',
+    alignItems: 'center',
+  },
+  ctrlBtn: { alignItems: 'center', gap: 6, bottom: 30 },
+  ctrlLabel: {
+    fontFamily: 'Sora_300Light',
+    fontSize: 11,
+    color: 'rgba(255,255,255,0.8)',
+  },
+  scanBtn: {
+    width: 78,
+    height: 78,
+    borderRadius: 39,
+    bottom: 30,
+    justifyContent: 'center',
+    alignItems: 'center',
+    shadowColor: '#6366F1',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.5,
+    shadowRadius: 12,
+    elevation: 8,
+  },
 
-  // Contrôles bas
-  controls:    { position: 'absolute', bottom: 0, left: 0, right: 0 },
-  controlsBg:  { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-  controlsRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-around', paddingHorizontal: 20, paddingTop: 24, paddingBottom: 16 },
-  ctrlBtn:     { alignItems: 'center', gap: 6 },
-  ctrlLabel:   { fontFamily: 'Sora_300Light', fontSize: 11, color: 'rgba(255,255,255,0.8)' },
-  scanBtnWrap: { position: 'relative', width: 80, height: 80, alignItems: 'center', justifyContent: 'center' },
-  scanBtn:     { width: 72, height: 72, borderRadius: 22, alignItems: 'center', justifyContent: 'center', shadowColor: '#6366F1', shadowOffset: { width: 0, height: 0 }, shadowOpacity: 0.6, shadowRadius: 20, elevation: 12 },
-  scanBtnRing: { position: 'absolute', width: 80, height: 80, borderRadius: 25, borderWidth: 2 },
-  controlsHint:{ fontFamily: 'Sora_300Light', fontSize: 13, color: 'rgba(255,255,255,0.6)', textAlign: 'center', paddingBottom: 32 },
+  resultsPanel: {
+    position: 'absolute',
+    bottom: 140,
+    left: 16,
+    right: 16,
+    backgroundColor: 'rgba(10,10,30,0.93)',
+    borderRadius: 20,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(99,102,241,0.3)',
+  },
+  aiRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 6,
+    marginBottom: 10,
+    paddingBottom: 10,
+    borderBottomWidth: 0.5,
+    borderBottomColor: 'rgba(165,180,252,0.2)',
+  },
+  aiDesc: {
+    flex: 1,
+    fontFamily: 'Sora_300Light',
+    fontSize: 12,
+    color: '#c7d2fe',
+    lineHeight: 18,
+  },
+  resultsTitle: {
+    color: '#fff',
+    fontFamily: 'Sora_600SemiBold',
+    fontSize: 15,
+    marginBottom: 10,
+  },
+  detItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    borderBottomWidth: 0.5,
+    borderBottomColor: 'rgba(255,255,255,0.07)',
+    gap: 10,
+  },
+  detDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  detLabel: {
+    flex: 1,
+    fontFamily: 'Sora_400Regular',
+    color: '#e0e7ff',
+    fontSize: 15,
+  },
+  detConf: {
+    fontFamily: 'Sora_600SemiBold',
+    color: '#818cf8',
+    fontSize: 14,
+  },
 
-  // Panneau résultats
-  infoPanel:       { position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: '#0F172A', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, paddingBottom: 40 },
-  infoPanelHandle: { width: 40, height: 4, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.2)', alignSelf: 'center', marginBottom: 16 },
-  infoPanelTitle:  { fontFamily: 'Sora_600SemiBold', fontSize: 17, color: '#fff', marginBottom: 16 },
-  detResult:       { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
-  detResultDot:    { width: 8, height: 8, borderRadius: 4 },
-  detResultLabel:  { fontFamily: 'Sora_600SemiBold', fontSize: 14, color: '#fff', width: 80 },
-  detResultBarBg:  { flex: 1, height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.1)' },
-  detResultBar:    { height: '100%', borderRadius: 3 },
-  detResultConf:   { fontFamily: 'Sora_600SemiBold', fontSize: 13, width: 36, textAlign: 'right' },
-  rescanBtn:       { flexDirection: 'row', alignItems: 'center', gap: 8, justifyContent: 'center', marginTop: 16, paddingVertical: 12, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(99,102,241,0.4)' },
-  rescanTxt:       { fontFamily: 'Sora_600SemiBold', fontSize: 14 },
+  permRoot: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 32,
+    gap: 16,
+  },
+  permTitle: {
+    fontFamily: 'Sora_600SemiBold',
+    fontSize: 22,
+    textAlign: 'center',
+  },
+  permSub: {
+    fontFamily: 'Sora_400Regular',
+    fontSize: 14,
+    textAlign: 'center',
+    lineHeight: 22,
+  },
+  permBtn: {
+    paddingVertical: 14,
+    paddingHorizontal: 36,
+    borderRadius: 14,
+    marginTop: 8,
+  },
+  permBtnTxt: {
+    fontFamily: 'Sora_600SemiBold',
+    fontSize: 16,
+    color: '#fff',
+  },
 });
