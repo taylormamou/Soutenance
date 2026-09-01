@@ -70,10 +70,5 @@
     "typescript": "~6.0.3"
   },
   
-    "overrides": {
-      "three": "0.166.1",
-      "expo-file-system": "~57.0.2"
-    },
-  
   "private": true
 }
