@@ -30,7 +30,10 @@
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "android.permission.CAMERA",
-        "android.permission.RECORD_AUDIO"
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
       ],
       "package": "com.divinedivin.MonMirroir"
     },
@@ -51,24 +54,23 @@
         {
           "cameraPermission": "Autoriser l’accès à la caméra pour la détection d’objets."
         }
-      
       ],
       [
         "expo-audio",
         {
           "microphonePermission": "Autorise $(PRODUCT_NAME) à accéder à ton micro."
         }
-
       ],
       "expo-video",
       "expo-status-bar",
-      "expo-asset" 
+      "expo-asset"
     ],
     "extra": {
       "router": {},
       "eas": {
         "projectId": "b80baad0-34b4-4be4-b1ad-f09413c37bee"
       }
-    }
+    },
+    "owner": "divinedivin"
   }
 }

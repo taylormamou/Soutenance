@@ -33,7 +33,7 @@ serve(async (req) => {
     const messages = [
       {
         role: "system",
-        content: `Tu es l'assistant IA de "Mon Miroir IA", une application de traduction
+        content: `Tu es l'assistant IA de " Miroir IA", une application de traduction
 bidirectionnelle en Langue des Signes Française (LSF), avec avatar 3D et
 reconnaissance gestuelle. Tu aides ${userName || "l'utilisateur"} à comprendre
 l'application, ses fonctionnalités, et tu réponds à ses questions sur la LSF.
@@ -55,7 +55,10 @@ thème de l'inclusion et de l'accessibilité.`,
         "Authorization": `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: "llama-3.3-70b-versatile",  // gratuit, rapide, qualité élevée
+        // llama-3.3-70b-versatile arrêté par Groq le 16/08/2026 → migré vers
+        // openai/gpt-oss-120b, le remplacement recommandé (qualité/vitesse
+        // équivalentes ou supérieures pour ce niveau de modèle).
+        model: "openai/gpt-oss-120b",
         temperature: 0.8,
         max_tokens: 300,
         messages,

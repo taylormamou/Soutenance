@@ -4,7 +4,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { AuthProvider } from 'src/features/auth/authprovider';
 import { ObjectDetectionProvider } from 'src/features/Object-detection/ObjectDetectionProvider';
-import { SignRecognitionProvider } from 'src/features/Sign-Recognisation/SignRecognisationProvider';
+import { SignRecognitionProvider } from '@/src/features/Sign-Recognition/Signrecognitionprovider';
 import { LearningProvider } from 'src/features/learning/LearningProvider';
 import { CommunityProvider } from 'src/features/community/CommunityProvider'; 
 import { AppSettingsProvider } from '../context/AppSettingsContext';

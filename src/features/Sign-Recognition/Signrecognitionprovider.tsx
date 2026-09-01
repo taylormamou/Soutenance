@@ -1,13 +1,8 @@
 // src/features/sign-recognition/SignRecognitionProvider.tsx
 import React, { createContext, useContext } from 'react';
-import { useSignRecognition } from './UseSignRecognisation';
-import { SignResult } from './types';
+import { useSignRecognition } from './useSignRecognition';
 
-interface SignRecognitionContextType {
-  result: SignResult | null;
-  loading: boolean;
-  recognize: (frame: any) => Promise<void>;
-}
+type SignRecognitionContextType = ReturnType<typeof useSignRecognition>;
 
 const SignRecognitionContext = createContext<SignRecognitionContextType | undefined>(undefined);
 

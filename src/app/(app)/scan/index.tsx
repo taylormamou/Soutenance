@@ -23,6 +23,16 @@ type Detection = {
   color: string;
 };
 
+// Détail structuré renvoyé par la fonction edge — deux champs libres
+// (description + définition), fusionnés à l'affichage en une seule
+// description fluide (caractéristiques + définition des composants).
+// "definition" reste vide "" pour une personne (pas de composants pertinents).
+type ObjectDetail = {
+  label: string;
+  description: string;
+  definition: string;
+};
+
 export default function ScanScreen() {
   const router = useRouter();
   const { theme } = useTheme();
@@ -32,6 +42,7 @@ export default function ScanScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const [isScanning, setIsScanning] = useState(false);
   const [detections, setDetections] = useState<Detection[]>([]);
+  const [objectDetails, setObjectDetails] = useState<ObjectDetail[]>([]);
   const [aiDescription, setAiDescription] = useState<string>('');
   const [flash, setFlash] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -41,6 +52,9 @@ export default function ScanScreen() {
   const isDetecting = useRef(false);
   // Une seule incrémentation par session de scan
   const hasCountedThisSession = useRef(false);
+  // Dernière phrase vocalisée — évite de répéter la même annonce à chaque
+  // cycle de scan (toutes les 4s) tant que la scène ne change pas.
+  const lastSpokenRef = useRef<string>('');
 
   const scanLineY = useRef(new Animated.Value(0)).current;
   const pulseAnim = useRef(new Animated.Value(1)).current;
@@ -96,7 +110,7 @@ export default function ScanScreen() {
     }
   }, [detections]);
 
-  // ── Détection YOLO via Edge Function Supabase ────────────
+  // ── Détection YOLO + analyse visuelle détaillée via Edge Function Supabase ──
   const detectObjects = async () => {
     if (!cameraRef.current || isDetecting.current) return;
 
@@ -131,6 +145,7 @@ export default function ScanScreen() {
       const found: Detection[] = data.detections ?? [];
       setDetections(found);
       setAiDescription(data.aiDescription ?? '');
+      setObjectDetails(data.objectDetails ?? []);
 
       // ── Compteur activité (1 fois par session de scan)
       if (user?.id && found.length > 0 && !hasCountedThisSession.current) {
@@ -144,8 +159,31 @@ export default function ScanScreen() {
       }
 
       if (found.length > 0) {
-        const spoken = found.map((d: Detection) => d.label).join(', ');
-        Speech.speak(`J'ai détecté : ${spoken}`, { language: 'fr-FR' });
+        // aiDescription est déjà construite côté fonction edge comme
+        // "label : description. label : description..." — on la réutilise
+        // telle quelle plutôt que de ne dire que les labels comme avant.
+        const spokenText = data.aiDescription
+          ? data.aiDescription
+          : `J'ai détecté : ${found.map((d: Detection) => d.label).join(', ')}`;
+
+        // On ne relance la voix que si le contenu a changé depuis la
+        // dernière annonce — sinon ça répéterait la même phrase toutes les
+        // 4s tant que la même scène reste dans le cadre.
+        if (spokenText !== lastSpokenRef.current) {
+          lastSpokenRef.current = spokenText;
+
+          // Sur iOS, enchaîner Speech.stop() puis Speech.speak() dans la
+          // même frappe de code peut faire que speak() soit silencieusement
+          // ignoré (le moteur natif n'a pas fini de s'arrêter). On ne stoppe
+          // que s'il y a vraiment une annonce en cours, et on laisse un
+          // court délai au moteur avant de relancer.
+          const stillSpeaking = await Speech.isSpeakingAsync();
+          if (stillSpeaking) {
+            Speech.stop();
+            await new Promise(resolve => setTimeout(resolve, 150));
+          }
+          Speech.speak(spokenText, { language: 'fr-FR' });
+        }
       }
     } catch (err: any) {
       console.error('[Scan] erreur:', err.message);
@@ -166,11 +204,16 @@ export default function ScanScreen() {
       isDetecting.current = false;
       setDetections([]);
       setAiDescription('');
+      setObjectDetails([]);
+      Speech.stop();
+      lastSpokenRef.current = '';
     } else {
       setIsScanning(true);
       setDetections([]);
       setAiDescription('');
+      setObjectDetails([]);
       hasCountedThisSession.current = false; // reset pour la nouvelle session
+      lastSpokenRef.current = '';
       detectObjects();
       scanInterval.current = setInterval(detectObjects, 4000);
     }
@@ -178,6 +221,20 @@ export default function ScanScreen() {
 
   const toggleFacing = () =>
     setFacing(prev => (prev === 'back' ? 'front' : 'back'));
+
+  // Retrouve le détail structuré correspondant à une détection donnée.
+  // Les labels dupliqués (ex: 2 "chaise") partagent le même détail.
+  const detailFor = (label: string): ObjectDetail | undefined =>
+    objectDetails.find(d => d.label === label);
+
+  // Fusionne description + définition en une seule description fluide :
+  // caractéristiques observées puis définition des composants, sans les
+  // séparer visuellement en deux blocs distincts.
+  const combinedDescription = (detail?: ObjectDetail): string => {
+    if (!detail) return '';
+    const parts = [detail.description, detail.definition].filter(Boolean);
+    return parts.join(' ');
+  };
 
   // ── Permission ───────────────────────────────────────────
   if (!permission?.granted) {
@@ -315,20 +372,33 @@ export default function ScanScreen() {
           </Text>
 
           <ScrollView
-            style={{ maxHeight: 180 }}
+            style={{ maxHeight: 280 }}
             showsVerticalScrollIndicator={false}
           >
-            {detections.map((det, i) => (
-              <View key={i} style={styles.detItem}>
-                <View
-                  style={[styles.detDot, { backgroundColor: det.color || '#818cf8' }]}
-                />
-                <Text style={styles.detLabel}>{det.label}</Text>
-                <Text style={styles.detConf}>
-                  {Math.round(det.confidence * 100)}%
-                </Text>
-              </View>
-            ))}
+            {detections.map((det, i) => {
+              const detail = detailFor(det.label);
+              const desc = combinedDescription(detail);
+              return (
+                <View key={i} style={styles.detItem}>
+                  <View style={styles.detHeaderRow}>
+                    <View
+                      style={[styles.detDot, { backgroundColor: det.color || '#818cf8' }]}
+                    />
+                    <Text style={styles.detLabel}>{det.label}</Text>
+                    <Text style={styles.detConf}>
+                      {Math.round(det.confidence * 100)}%
+                    </Text>
+                  </View>
+
+                  {/* Description unique fusionnant caractéristiques observées
+                      et définition des composants — pas de bloc séparé, pas
+                      de JSON ni de texte technique superflu affiché. */}
+                  {!!desc && (
+                    <Text style={styles.detDescription}>{desc}</Text>
+                  )}
+                </View>
+              );
+            })}
           </ScrollView>
         </Animated.View>
       )}
@@ -493,11 +563,13 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   detItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
+    paddingVertical: 10,
     borderBottomWidth: 0.5,
     borderBottomColor: 'rgba(255,255,255,0.07)',
+  },
+  detHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
   },
   detDot: {
@@ -515,6 +587,14 @@ const styles = StyleSheet.create({
     fontFamily: 'Sora_600SemiBold',
     color: '#818cf8',
     fontSize: 14,
+  },
+  detDescription: {
+    marginTop: 6,
+    marginLeft: 20,
+    fontFamily: 'Sora_400Regular',
+    fontSize: 12,
+    color: 'rgba(224,231,255,0.9)',
+    lineHeight: 17,
   },
 
   permRoot: {

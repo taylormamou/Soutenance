@@ -1,166 +1,145 @@
 // src/components/SignAvatar.tsx
-import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { View, Text, Image, TouchableOpacity, StyleSheet, Animated } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { View, Text, Image, StyleSheet, Animated } from 'react-native';
+import type { SignItem } from 'src/utils/signSequence';
 import { getLetterImage } from 'src/utils/lsfAlphabet';
-import { SignItem, countLetters } from 'src/utils/signSequence';
 
 type Props = {
   sequence: SignItem[];
   size?: number;
-  autoPlay?: boolean;
-  letterDurationMs?: number;   // durée d'affichage d'une lettre
-  wordGapMs?: number;          // pause entre deux mots
-  onWordChange?: (word: string) => void;
-  onComplete?: () => void;
+  /** durée d'affichage d'un signe / d'une lettre (ms) */
+  itemDuration?: number;
 };
 
 export function SignAvatar({
-  sequence,
-  size = 140,
-  autoPlay = true,
-  letterDurationMs = 700,
-  wordGapMs = 350,
-  onWordChange,
-  onComplete,
+  sequence = [],
+  size = 130,
+  itemDuration = 900,
 }: Props) {
   const [index, setIndex] = useState(0);
-  const [playing, setPlaying] = useState(autoPlay);
-  const timerRef = useRef<any>(null);
-  const fade = useRef(new Animated.Value(1)).current;
-  const lastWordRef = useRef<string | null>(null);
+  const opacity = useRef(new Animated.Value(1)).current;
+  const scale = useRef(new Animated.Value(1)).current;
 
-  const totalLetters = countLetters(sequence);
-  const current = sequence[index];
+  const current = sequence[index] ?? null;
 
   const flash = useCallback(() => {
-    fade.setValue(0.25);
-    Animated.timing(fade, { toValue: 1, duration: 180, useNativeDriver: true }).start();
-  }, [fade]);
+    opacity.setValue(0.3);
+    scale.setValue(0.92);
+    Animated.parallel([
+      Animated.timing(opacity, { toValue: 1, duration: 220, useNativeDriver: true }),
+      Animated.spring(scale, { toValue: 1, friction: 6, useNativeDriver: true }),
+    ]).start();
+  }, [opacity, scale]);
 
-  // Reset quand la séquence change (nouvelle traduction)
+  // Reset quand une nouvelle séquence arrive
   useEffect(() => {
     setIndex(0);
-    setPlaying(autoPlay);
-    lastWordRef.current = null;
-  }, [sequence]);
+    if (sequence.length > 0) flash();
+  }, [sequence, flash]);
 
-  // Notifie le changement de mot en cours
+  // Enchaînement automatique (avance plus vite sur les pauses entre mots)
   useEffect(() => {
-    if (!current) return;
-    if (current.word !== lastWordRef.current) {
-      lastWordRef.current = current.word;
-      onWordChange?.(current.word);
-    }
-  }, [current, onWordChange]);
+    if (!sequence.length) return;
+    const current = sequence[index];
+    const delay = current?.type === 'wordGap' ? Math.min(400, itemDuration) : itemDuration;
 
-  // Avance automatique
-  useEffect(() => {
-    clearTimeout(timerRef.current);
-    if (!playing || !current) return;
-
-    const delay = current.type === 'wordGap' ? wordGapMs : letterDurationMs;
-    timerRef.current = setTimeout(() => {
-      if (index >= sequence.length - 1) {
-        setPlaying(false);
-        onComplete?.();
-        return;
-      }
-      setIndex(i => i + 1);
-      flash();
+    const timer = setTimeout(() => {
+      setIndex((i) => {
+        const next = i + 1;
+        if (next >= sequence.length) return i; // reste sur le dernier
+        flash();
+        return next;
+      });
     }, delay);
 
-    return () => clearTimeout(timerRef.current);
-  }, [playing, index, sequence, current, letterDurationMs, wordGapMs, flash, onComplete]);
+    return () => clearTimeout(timer);
+  }, [index, sequence, itemDuration, flash]);
 
-  const replay = () => {
-    setIndex(0);
-    lastWordRef.current = null;
-    setPlaying(true);
-  };
+  if (!sequence.length || !current) {
+    return (
+      <View style={[styles.box, { width: size, height: size }]}>
+        <Text style={styles.placeholder}>🤟</Text>
+        <Text style={styles.hint}>En attente…</Text>
+      </View>
+    );
+  }
 
-  const togglePlay = () => {
-    if (index >= sequence.length - 1 && !playing) {
-      replay();
-    } else {
-      setPlaying(p => !p);
-    }
-  };
-
-  const lettersSignedSoFar = sequence.slice(0, index + 1).filter(s => s.type === 'letter').length;
-
-  if (sequence.length === 0) return null;
-
-  const isGap = current?.type === 'wordGap';
-  const letterImg = current?.type === 'letter' ? getLetterImage(current.letter) : null;
+  const isLetter = current.type === 'letter';
+  const letterImg = isLetter ? getLetterImage(current.letter) : null;
+  const displayWord = current.word;
 
   return (
     <View style={styles.wrap}>
-      {/* Image / configuration manuelle actuelle */}
-      <Animated.View style={[styles.imageBox, { width: size, height: size, opacity: fade }]}>
-        {isGap ? (
-          <View style={styles.gapDot} />
-        ) : letterImg ? (
-          <Image source={letterImg} style={{ width: size * 0.8, height: size * 0.8 }} resizeMode="contain" />
+      <Animated.View
+        style={[
+          styles.box,
+          {
+            width: size,
+            height: size,
+            opacity,
+            transform: [{ scale }],
+            borderColor: isLetter ? 'rgba(236,72,153,0.45)' : 'rgba(99,102,241,0.55)',
+          },
+        ]}
+      >
+        {isLetter ? (
+          letterImg ? (
+            <Image
+              source={letterImg}
+              style={{ width: size * 0.65, height: size * 0.65 }}
+              resizeMode="contain"
+            />
+          ) : (
+            <Text style={[styles.main, { fontSize: size * 0.42 }]}>
+              {current.letter.toUpperCase()}
+            </Text>
+          )
         ) : (
-          <Text style={styles.fallbackLetter}>{current?.type === 'letter' ? current.letter : ''}</Text>
+          <Text style={[styles.main, { fontSize: size * 0.18 }]}>🤟</Text>
         )}
+
+        <Text
+          style={[styles.label, { fontSize: isLetter ? 14 : Math.min(18, size * 0.14) }]}
+          numberOfLines={2}
+        >
+          {displayWord}
+        </Text>
+        <Text style={styles.type}>{isLetter ? 'Dactylologie' : 'Pause'}</Text>
       </Animated.View>
 
-      {/* Mot en cours avec progression lettre par lettre */}
-      {current && (
-        <Text style={styles.wordLabel}>
-          {current.word.split('').map((l, i) => (
-            <Text
-              key={i}
-              style={{
-                color: current.type === 'letter' && i <= current.letterIndex ? '#818CF8' : 'rgba(255,255,255,0.25)',
-                fontFamily: 'Sora_600SemiBold',
-              }}
-            >
-              {l}
-            </Text>
-          ))}
-        </Text>
-      )}
-
-      {/* Barre de progression globale */}
-      <View style={styles.progressBar}>
-        <View style={[styles.progressFill, { width: `${(lettersSignedSoFar / Math.max(totalLetters, 1)) * 100}%` }]} />
-      </View>
-
-      {/* Contrôles */}
-      <View style={styles.controls}>
-        <TouchableOpacity onPress={replay} style={styles.controlBtn}>
-          <Ionicons name="play-back-outline" size={16} color="#818CF8" />
-        </TouchableOpacity>
-        <TouchableOpacity onPress={togglePlay} style={[styles.controlBtn, styles.controlBtnMain]}>
-          <Ionicons name={playing ? 'pause' : 'play'} size={18} color="#fff" />
-        </TouchableOpacity>
-      </View>
+      <Text style={styles.progress}>
+        {index + 1} / {sequence.length}
+      </Text>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   wrap: { alignItems: 'center', gap: 10 },
-  imageBox: {
+  box: {
+    borderRadius: 24,
+    borderWidth: 1.5,
+    backgroundColor: 'rgba(255,255,255,0.05)',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(255,255,255,0.05)',
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.08)',
+    padding: 12,
   },
-  fallbackLetter: { fontSize: 42, fontWeight: '700', color: '#818CF8' },
-  gapDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: 'rgba(255,255,255,0.25)' },
-  wordLabel: { fontSize: 18, letterSpacing: 2 },
-  progressBar: { width: '80%', height: 3, borderRadius: 2, backgroundColor: 'rgba(255,255,255,0.1)', overflow: 'hidden' },
-  progressFill: { height: '100%', backgroundColor: '#6366F1', borderRadius: 2 },
-  controls: { flexDirection: 'row', gap: 10, alignItems: 'center' },
-  controlBtn: {
-    width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
-    backgroundColor: 'rgba(99,102,241,0.12)', borderWidth: 1, borderColor: 'rgba(99,102,241,0.22)',
+  main: { color: '#E0E7FF', fontWeight: '800', marginBottom: 6 },
+  label: {
+    color: '#C7D2FE',
+    fontWeight: '700',
+    textAlign: 'center',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
   },
-  controlBtnMain: { backgroundColor: '#6366F1', borderColor: '#6366F1' },
+  type: {
+    marginTop: 6,
+    fontSize: 10,
+    color: 'rgba(240,238,255,0.4)',
+    fontWeight: '600',
+    letterSpacing: 0.8,
+  },
+  placeholder: { fontSize: 40 },
+  hint: { marginTop: 8, fontSize: 12, color: 'rgba(240,238,255,0.35)' },
+  progress: { fontSize: 12, color: 'rgba(240,238,255,0.45)', fontWeight: '600' },
 });
